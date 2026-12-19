@@ -1,0 +1,6 @@
+{
+  "name": "Snack Sprint",
+  "description": "A vibrant 2D food racing game where burgers, pizzas, tacos, and donuts race across kitchen tracks.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
