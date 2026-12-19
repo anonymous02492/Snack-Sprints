@@ -1,0 +1,396 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global safety net: default-deny catch-all
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ---- Primitive Helpers ----
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidRoomCode(code) {
+      return code is string && code.size() == 6 && code.matches('^[A-Z0-9]{6}$');
+    }
+
+    function isValidResultId(id) {
+      return id is string && id.size() >= 6 && id.size() <= 20 && id.matches('^race_[0-9]+$');
+    }
+
+    function isValidTrackId(trackId) {
+      return trackId is string && trackId in ['diner', 'picnic', 'midnight'];
+    }
+
+    function isValidRacerId(racerId) {
+      return racerId is string && racerId in ['burger', 'pizza', 'sausage', 'taco', 'donut', 'sushi'];
+    }
+
+    function isValidPhase(phase) {
+      return phase is string && phase in ['lobby', 'countdown', 'racing', 'results'];
+    }
+
+    function isValidBoundedMemberList(listVal) {
+      return listVal is list
+        && listVal.size() >= 1
+        && listVal.size() <= 4
+        && listVal[0] is string
+        && isValidId(listVal[0]);
+    }
+
+    function isValidAiRacersList(listVal) {
+      return listVal is list
+        && listVal.size() <= 3
+        && (listVal.size() == 0 || (listVal[0] is map && listVal[0].keys().hasOnly(['id', 'racerId', 'name', 'lane', 'accentColor'])));
+    }
+
+    function isValidStandingsList(listVal) {
+      return listVal is list
+        && listVal.size() <= 4
+        && (listVal.size() == 0 || (listVal[0] is map && listVal[0].keys().hasOnly(['playerId', 'racerId', 'name', 'isPlayer', 'position', 'finishTimeMs', 'progress', 'accentColor'])));
+    }
+
+    // ---- Validation Blueprints (called on BOTH create & update; never uses resource/existing) ----
+    function isValidRoom(data, roomCode) {
+      return data.keys().hasAll([
+          'code', 'trackId', 'maxPlayers', 'fillWithAi', 'phase',
+          'hostId', 'hostLastSeenAt', 'memberIds', 'raceId',
+          'aiRacers', 'standings', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'code', 'trackId', 'maxPlayers', 'fillWithAi', 'phase',
+          'hostId', 'hostLastSeenAt', 'memberIds', 'raceId',
+          'raceSeed', 'raceStartAtMs', 'aiRacers', 'standings',
+          'createdAt', 'updatedAt'
+        ])
+        && data.code is string && data.code == roomCode && isValidRoomCode(data.code)
+        && isValidTrackId(data.trackId)
+        && data.maxPlayers is int && data.maxPlayers == 4
+        && data.fillWithAi is bool
+        && isValidPhase(data.phase)
+        && isValidId(data.hostId)
+        && data.hostLastSeenAt is timestamp
+        && isValidBoundedMemberList(data.memberIds)
+        && data.raceId is int && data.raceId >= 0 && data.raceId <= 100000
+        && (!('raceSeed' in data) || data.raceSeed == null || (data.raceSeed is int && data.raceSeed >= 1))
+        && (!('raceStartAtMs' in data) || data.raceStartAtMs == null || (data.raceStartAtMs is int && data.raceStartAtMs >= 0))
+        && isValidAiRacersList(data.aiRacers)
+        && isValidStandingsList(data.standings)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidRoomPlayer(data, roomCode, playerId) {
+      return data.keys().hasAll([
+          'playerId', 'roomCode', 'name', 'racerId', 'lane', 'ready',
+          'engineLevel', 'turboLevel', 'handlingLevel',
+          'x', 'y', 'vy', 'speed', 'boost', 'wobble',
+          'coinsCollected', 'progress', 'finished',
+          'lastSeenAt', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'playerId', 'roomCode', 'name', 'racerId', 'lane', 'ready',
+          'engineLevel', 'turboLevel', 'handlingLevel',
+          'x', 'y', 'vy', 'speed', 'boost', 'wobble',
+          'coinsCollected', 'progress', 'finished', 'finishTimeMs',
+          'lastSeenAt', 'createdAt', 'updatedAt'
+        ])
+        && data.playerId is string && data.playerId == playerId && isValidId(data.playerId)
+        && data.roomCode is string && data.roomCode == roomCode && isValidRoomCode(data.roomCode)
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 18
+        && isValidRacerId(data.racerId)
+        && data.lane is int && data.lane >= 0 && data.lane <= 3
+        && data.ready is bool
+        && data.engineLevel is int && data.engineLevel >= 0 && data.engineLevel <= 4
+        && data.turboLevel is int && data.turboLevel >= 0 && data.turboLevel <= 4
+        && data.handlingLevel is int && data.handlingLevel >= 0 && data.handlingLevel <= 4
+        && data.x is number && data.x >= -50 && data.x <= 30000
+        && data.y is number && data.y >= 0 && data.y <= 600
+        && data.vy is number && data.vy >= -1000 && data.vy <= 1000
+        && data.speed is number && data.speed >= 0 && data.speed <= 1600
+        && data.boost is bool
+        && data.wobble is bool
+        && data.coinsCollected is int && data.coinsCollected >= 0 && data.coinsCollected <= 500
+        && data.progress is number && data.progress >= 0 && data.progress <= 1
+        && data.finished is bool
+        && (!('finishTimeMs' in data) || data.finishTimeMs == null || (data.finishTimeMs is int && data.finishTimeMs >= 0 && data.finishTimeMs <= 600000))
+        && data.lastSeenAt is timestamp
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidRaceResult(data, roomCode) {
+      return data.keys().hasAll(['roomCode', 'raceId', 'trackId', 'recordedBy', 'standings', 'createdAt'])
+        && data.keys().hasOnly(['roomCode', 'raceId', 'trackId', 'recordedBy', 'standings', 'createdAt'])
+        && data.roomCode is string && data.roomCode == roomCode && isValidRoomCode(data.roomCode)
+        && data.raceId is int && data.raceId >= 1 && data.raceId <= 100000
+        && isValidTrackId(data.trackId)
+        && isValidId(data.recordedBy)
+        && isValidStandingsList(data.standings)
+        && data.createdAt is timestamp;
+    }
+
+    // ---- Room Membership & Role Helpers ----
+    function roomPath(roomCode) {
+      return /databases/$(database)/documents/rooms/$(roomCode);
+    }
+
+    function playerPath(roomCode, playerId) {
+      return /databases/$(database)/documents/rooms/$(roomCode)/players/$(playerId);
+    }
+
+    function isRoomMember(roomCode) {
+      return exists(roomPath(roomCode)) && request.auth.uid in get(roomPath(roomCode)).data.memberIds;
+    }
+
+    function isRoomHost(roomCode) {
+      return exists(roomPath(roomCode)) && get(roomPath(roomCode)).data.hostId == request.auth.uid;
+    }
+
+    // ---- /rooms/{roomCode} ----
+    match /rooms/{roomCode} {
+      // Exact code lookup allowed for verified users so friends can join by invite code; directory scraping is blocked.
+      allow get: if isVerifiedUser() && isValidRoomCode(roomCode);
+      allow list: if false;
+
+      // Atomic room creation requires host player doc to be created in the same batch (existsAfter).
+      allow create: if isVerifiedUser()
+        && isValidRoomCode(roomCode)
+        && isValidRoom(incoming(), roomCode)
+        && incoming().hostId == request.auth.uid
+        && incoming().memberIds.size() == 1
+        && incoming().memberIds[0] == request.auth.uid
+        && incoming().phase == 'lobby'
+        && incoming().raceId == 0
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && incoming().hostLastSeenAt == request.time
+        && existsAfter(playerPath(roomCode, request.auth.uid));
+
+      // Action-based update rules with strict affectedKeys().hasOnly(...) and immutable field protection
+      allow update: if isVerifiedUser()
+        && isValidRoomCode(roomCode)
+        && isValidRoom(incoming(), roomCode)
+        && incoming().code == existing().code
+        && incoming().createdAt == existing().createdAt
+        && incoming().maxPlayers == existing().maxPlayers
+        && incoming().updatedAt == request.time
+        && (
+          // Action: Player joins lobby (room not full, adds strictly their own UID, atomic player doc existsAfter)
+          (
+            existing().phase == 'lobby'
+            && existing().memberIds.size() < 4
+            && !(request.auth.uid in existing().memberIds)
+            && incoming().memberIds.size() == existing().memberIds.size() + 1
+            && incoming().memberIds.hasAll(existing().memberIds)
+            && (request.auth.uid in incoming().memberIds)
+            && existsAfter(playerPath(roomCode, request.auth.uid))
+            && incoming().diff(existing()).affectedKeys().hasOnly(['memberIds', 'updatedAt'])
+          ) ||
+          // Action: Member leaves room (removes strictly their own UID; migrates host if host leaves)
+          (
+            (request.auth.uid in existing().memberIds)
+            && incoming().memberIds.size() == existing().memberIds.size() - 1
+            && existing().memberIds.hasAll(incoming().memberIds)
+            && !(request.auth.uid in incoming().memberIds)
+            && (
+              (existing().hostId != request.auth.uid
+                && incoming().diff(existing()).affectedKeys().hasOnly(['memberIds', 'updatedAt'])) ||
+              (existing().hostId == request.auth.uid
+                && (incoming().hostId in incoming().memberIds)
+                && incoming().hostLastSeenAt == request.time
+                && incoming().diff(existing()).affectedKeys().hasOnly(['memberIds', 'hostId', 'hostLastSeenAt', 'updatedAt']))
+            )
+          ) ||
+          // Action: Host lobby heartbeat
+          (
+            existing().hostId == request.auth.uid
+            && incoming().hostLastSeenAt == request.time
+            && incoming().diff(existing()).affectedKeys().hasOnly(['hostLastSeenAt', 'updatedAt'])
+          ) ||
+          // Action: Host updates track or AI fill settings in lobby
+          (
+            existing().hostId == request.auth.uid
+            && existing().phase == 'lobby'
+            && incoming().hostLastSeenAt == request.time
+            && incoming().diff(existing()).affectedKeys().hasOnly(['trackId', 'fillWithAi', 'hostLastSeenAt', 'updatedAt'])
+          ) ||
+          // Action: Host kicks a non-host player in lobby
+          (
+            existing().hostId == request.auth.uid
+            && existing().phase == 'lobby'
+            && incoming().memberIds.size() == existing().memberIds.size() - 1
+            && existing().memberIds.hasAll(incoming().memberIds)
+            && (request.auth.uid in incoming().memberIds)
+            && incoming().hostLastSeenAt == request.time
+            && incoming().diff(existing()).affectedKeys().hasOnly(['memberIds', 'hostLastSeenAt', 'updatedAt'])
+          ) ||
+          // Action: Host starts synchronized race (lobby -> countdown)
+          (
+            existing().hostId == request.auth.uid
+            && existing().phase == 'lobby'
+            && incoming().phase == 'countdown'
+            && incoming().raceId == existing().raceId + 1
+            && incoming().raceSeed is int
+            && incoming().raceStartAtMs is int
+            && (existing().memberIds.size() >= 2 || existing().fillWithAi == true)
+            && incoming().hostLastSeenAt == request.time
+            && incoming().diff(existing()).affectedKeys().hasOnly(['phase', 'raceId', 'raceSeed', 'raceStartAtMs', 'aiRacers', 'standings', 'hostLastSeenAt', 'updatedAt'])
+          ) ||
+          // Action: Host finalizes completed race (countdown/racing -> results) — locked once results is reached
+          (
+            existing().hostId == request.auth.uid
+            && (existing().phase == 'countdown' || existing().phase == 'racing')
+            && incoming().phase == 'results'
+            && incoming().standings.size() >= 1
+            && incoming().hostLastSeenAt == request.time
+            && incoming().diff(existing()).affectedKeys().hasOnly(['phase', 'standings', 'hostLastSeenAt', 'updatedAt'])
+          ) ||
+          // Action: Host returns room from results back to lobby for rematch
+          (
+            existing().hostId == request.auth.uid
+            && existing().phase == 'results'
+            && incoming().phase == 'lobby'
+            && incoming().standings.size() == 0
+            && incoming().aiRacers.size() == 0
+            && incoming().hostLastSeenAt == request.time
+            && incoming().diff(existing()).affectedKeys().hasOnly(['phase', 'raceSeed', 'raceStartAtMs', 'aiRacers', 'standings', 'hostLastSeenAt', 'updatedAt'])
+          ) ||
+          // Action: Remaining member claims host if previous host is absent for > 25 seconds
+          (
+            (request.auth.uid in existing().memberIds)
+            && existing().hostId != request.auth.uid
+            && request.time > existing().hostLastSeenAt + duration.value(25, 's')
+            && incoming().hostId == request.auth.uid
+            && incoming().hostLastSeenAt == request.time
+            && incoming().diff(existing()).affectedKeys().hasOnly(['hostId', 'hostLastSeenAt', 'updatedAt'])
+          )
+        );
+
+      // Only the last remaining member (who is host) may delete an empty room on leave
+      allow delete: if isVerifiedUser()
+        && isValidRoomCode(roomCode)
+        && existing().hostId == request.auth.uid
+        && existing().memberIds.size() <= 1;
+
+      // ---- /rooms/{roomCode}/players/{playerId} ----
+      match /players/{playerId} {
+        allow get: if isVerifiedUser()
+          && isValidRoomCode(roomCode)
+          && isValidId(playerId)
+          && (playerId == request.auth.uid || isRoomMember(roomCode));
+
+        // Scoped strictly to active members of this room
+        allow list: if isVerifiedUser() && isRoomMember(roomCode);
+
+        // Atomic create requires parent room membership in same batch (getAfter).
+        allow create: if isVerifiedUser()
+          && isValidRoomCode(roomCode)
+          && isValidId(playerId)
+          && playerId == request.auth.uid
+          && isValidRoomPlayer(incoming(), roomCode, playerId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && incoming().lastSeenAt == request.time
+          && incoming().finished == false
+          && existsAfter(roomPath(roomCode))
+          && (request.auth.uid in getAfter(roomPath(roomCode)).data.memberIds);
+
+        allow update: if isVerifiedUser()
+          && isValidRoomCode(roomCode)
+          && isValidId(playerId)
+          && isValidRoomPlayer(incoming(), roomCode, playerId)
+          && isRoomMember(roomCode)
+          && incoming().playerId == existing().playerId
+          && incoming().roomCode == existing().roomCode
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            // Action: Self updates lobby profile / readiness (while room is in lobby)
+            (
+              playerId == request.auth.uid
+              && get(roomPath(roomCode)).data.phase == 'lobby'
+              && incoming().lastSeenAt == request.time
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'name', 'racerId', 'ready', 'engineLevel', 'turboLevel', 'handlingLevel',
+                'lastSeenAt', 'updatedAt'
+              ])
+            ) ||
+            // Action: Self heartbeat
+            (
+              playerId == request.auth.uid
+              && incoming().lastSeenAt == request.time
+              && incoming().diff(existing()).affectedKeys().hasOnly(['lastSeenAt', 'updatedAt'])
+            ) ||
+            // Action: Self throttled race telemetry & finish (locked once finished == true)
+            (
+              playerId == request.auth.uid
+              && existing().finished == false
+              && incoming().lastSeenAt == request.time
+              && (get(roomPath(roomCode)).data.phase == 'countdown' || get(roomPath(roomCode)).data.phase == 'racing')
+              && (incoming().finished == false || (incoming().finishTimeMs is int && incoming().finishTimeMs >= 4000))
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'x', 'y', 'vy', 'speed', 'boost', 'wobble',
+                'coinsCollected', 'progress', 'finished', 'finishTimeMs',
+                'lastSeenAt', 'updatedAt'
+              ])
+            ) ||
+            // Action: Host resets player race fields when starting a race or returning to lobby
+            (
+              isRoomHost(roomCode)
+              && (getAfter(roomPath(roomCode)).data.phase == 'lobby' || getAfter(roomPath(roomCode)).data.phase == 'countdown')
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'lane', 'ready', 'x', 'y', 'vy', 'speed', 'boost', 'wobble',
+                'coinsCollected', 'progress', 'finished', 'finishTimeMs', 'updatedAt'
+              ])
+            )
+          );
+
+        allow delete: if isVerifiedUser()
+          && isValidRoomCode(roomCode)
+          && isValidId(playerId)
+          && (playerId == request.auth.uid || isRoomHost(roomCode));
+      }
+
+      // ---- /rooms/{roomCode}/results/{resultId} (immutable archive) ----
+      match /results/{resultId} {
+        allow get: if isVerifiedUser()
+          && isValidRoomCode(roomCode)
+          && isValidResultId(resultId)
+          && isRoomMember(roomCode);
+
+        allow list: if isVerifiedUser() && isRoomMember(roomCode);
+
+        allow create: if isVerifiedUser()
+          && isValidRoomCode(roomCode)
+          && isValidResultId(resultId)
+          && isRoomHost(roomCode)
+          && isValidRaceResult(incoming(), roomCode)
+          && incoming().recordedBy == request.auth.uid
+          && incoming().createdAt == request.time;
+
+        // Immutable once written
+        allow update, delete: if false;
+      }
+    }
+  }
+}

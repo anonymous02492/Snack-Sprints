@@ -1,6 +1,6 @@
 export type GameState = 'TITLE_MENU' | 'PLAYING' | 'PAUSED' | 'RACE_RESULTS';
 
-export type AppView = 'race' | 'tracks' | 'pantry';
+export type AppView = 'race' | 'tracks' | 'pantry' | 'multiplayer';
 
 export type RacerId = 'burger' | 'pizza' | 'sausage' | 'taco' | 'donut' | 'sushi';
 
@@ -53,6 +53,7 @@ export interface PlayerProgress {
 }
 
 export interface RacerStanding {
+  playerId?: string;
   racerId: RacerId;
   name: string;
   isPlayer: boolean;

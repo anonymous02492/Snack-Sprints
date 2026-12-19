@@ -4,11 +4,32 @@
   --font-display: "Bricolage Grotesque", ui-sans-serif, system-ui, sans-serif;
   --font-sans: "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+
+  /* Snack Sprint Custom Game Palette */
+  --color-parchment: #F2E8CF;
+  --color-parchment-light: #FAF4E4;
+  --color-parchment-deep: #E5D6B3;
+  --color-terracotta: #D1495B;
+  --color-terracotta-dark: #A93444;
+  --color-saffron: #EDAE49;
+  --color-saffron-dark: #C88926;
+  --color-basil: #6A994E;
+  --color-forest: #386641;
+  --color-espresso: #3D2B1F;
+  --color-espresso-soft: #5C4332;
 }
 
 @layer base {
   body {
     font-family: var(--font-sans);
+    background-color: #F2E8CF;
+    color: #3D2B1F;
+    /* Subtle tactile diner/arcade tablecloth dot pattern */
+    background-image:
+      radial-gradient(rgba(61, 43, 31, 0.085) 1.5px, transparent 1.5px),
+      linear-gradient(to right, rgba(61, 43, 31, 0.03) 1px, transparent 1px),
+      linear-gradient(to bottom, rgba(61, 43, 31, 0.03) 1px, transparent 1px);
+    background-size: 28px 28px, 56px 56px, 56px 56px;
   }
 
   h1, h2, h3, .font-display {
@@ -18,6 +39,52 @@
 
 .tabular-nums {
   font-variant-numeric: tabular-nums;
+}
+
+/* Tactile Arcade Cabinet Panel & Pressable Button Utilities */
+.game-panel {
+  background-color: #FAF4E4;
+  border: 2.5px solid #3D2B1F;
+  box-shadow: 4px 4px 0 #3D2B1F;
+}
+
+.game-panel-sm {
+  background-color: #FAF4E4;
+  border: 2px solid #3D2B1F;
+  box-shadow: 3px 3px 0 #3D2B1F;
+}
+
+.game-btn {
+  border: 2px solid #3D2B1F;
+  box-shadow: 0 3px 0 #3D2B1F;
+  transition: transform 90ms ease, box-shadow 90ms ease, background-color 140ms ease;
+}
+
+.game-btn:hover:not(:disabled) {
+  transform: translateY(-1px);
+  box-shadow: 0 4px 0 #3D2B1F;
+}
+
+.game-btn:active:not(:disabled) {
+  transform: translateY(2px);
+  box-shadow: 0 1px 0 #3D2B1F;
+}
+
+.game-btn:focus-visible {
+  outline: 2.5px solid #EDAE49;
+  outline-offset: 2px;
+}
+
+.checkered-stripe {
+  height: 10px;
+  background-image:
+    linear-gradient(45deg, #3D2B1F 25%, transparent 25%),
+    linear-gradient(-45deg, #3D2B1F 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, #3D2B1F 75%),
+    linear-gradient(-45deg, transparent 75%, #3D2B1F 75%);
+  background-size: 16px 16px;
+  background-position: 0 0, 0 8px, 8px -8px, -8px 0px;
+  background-color: #F2E8CF;
 }
 
 @media (prefers-reduced-motion: reduce) {

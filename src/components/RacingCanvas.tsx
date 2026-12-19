@@ -17,6 +17,7 @@ import { soundEngine } from '../audio/soundEngine';
 import { drawFoodRacer, drawTrackEntity } from '../canvas/racerRenderer';
 import { drawTrackEnvironment, getTrackGeometry } from '../canvas/trackRenderer';
 import { formatRaceTime, getRacerById, RACERS } from '../data/gameData';
+import { multiplayerClient } from '../multiplayer/multiplayerClient';
 import {
   EntityType,
   FloatingCallout,
@@ -29,6 +30,12 @@ import {
   TrackEntity,
   UpgradeLevels,
 } from '../types/game';
+import type { LiveRacerPacket, RoomSnapshot } from '../types/multiplayer';
+
+export interface MultiplayerRaceConfig {
+  room: RoomSnapshot;
+  localPlayerId: string;
+}
 
 interface RacingCanvasProps {
   track: TrackConfig;
@@ -38,11 +45,17 @@ interface RacingCanvasProps {
   onToggleSound: () => void;
   onRaceFinish: (result: RaceResult) => void;
   onExitRace: () => void;
+  multiplayer?: MultiplayerRaceConfig;
 }
 
 interface ActiveRacer {
+  slotId: string; // playerId or aiId or 'sp-*'
+  displayName: string;
   config: RacerConfig;
   isPlayer: boolean;
+  isRemoteHuman: boolean;
+  isAiBot: boolean;
+  connected: boolean;
   worldX: number;
   y: number;
   vy: number;
@@ -56,6 +69,14 @@ interface ActiveRacer {
   aiPreferredLaneOffset: number;
   aiDecisionTimer: number;
   aiSpeedJitter: number;
+  // Remote interpolation targets
+  netTargetX?: number;
+  netTargetY?: number;
+  netTargetVy?: number;
+  netTargetSpeed?: number;
+  netTargetBoost?: boolean;
+  netTargetWobble?: boolean;
+  netLastTs?: number;
 }
 
 interface HudSnapshot {
@@ -67,7 +88,7 @@ interface HudSnapshot {
   countdownStep: number; // 3, 2, 1, 0 (GO!), -1 (racing)
   finishedBanner: boolean;
   progressList: {
-    id: RacerId;
+    id: string;
     name: string;
     isPlayer: boolean;
     progress: number;
@@ -75,18 +96,35 @@ interface HudSnapshot {
   }[];
 }
 
-function buildTrackEntities(track: TrackConfig, trackLengthPx: number): TrackEntity[] {
+function createRng(seed?: number | null): () => number {
+  if (typeof seed !== 'number') return Math.random;
+  let a = seed >>> 0;
+  return () => {
+    a |= 0;
+    a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+function buildTrackEntities(
+  track: TrackConfig,
+  trackLengthPx: number,
+  seed?: number | null
+): TrackEntity[] {
+  const rng = createRng(seed);
   const entities: TrackEntity[] = [];
   let idCounter = 1;
 
-  // Deterministic-feeling rich placement from x = 380 up to trackLengthPx - 280
+  // Deterministic placement when seed is provided so all online racers share the same track
   const startX = 380;
   const endX = trackLengthPx - 260;
 
   let cursor = startX;
   while (cursor < endX) {
-    const lane = Math.floor(Math.random() * 4);
-    const roll = Math.random();
+    const lane = Math.floor(rng() * 4);
+    const roll = rng();
 
     if (roll < 0.36) {
       // Line of 3 coins
@@ -98,7 +136,7 @@ function buildTrackEntities(track: TrackConfig, trackLengthPx: number): TrackEnt
           lane,
           yOffset: 0,
           collectedOrHit: false,
-          bobPhase: Math.random() * Math.PI * 2,
+          bobPhase: rng() * Math.PI * 2,
         });
       }
       cursor += 230;
@@ -114,19 +152,19 @@ function buildTrackEntities(track: TrackConfig, trackLengthPx: number): TrackEnt
         bobPhase: 0,
       });
 
-      const otherLane = (lane + 1 + Math.floor(Math.random() * 2)) % 4;
+      const otherLane = (lane + 1 + Math.floor(rng() * 2)) % 4;
       const obsType: EntityType =
         track.id === 'diner'
-          ? Math.random() < 0.6
+          ? rng() < 0.6
             ? 'ketchup_spill'
             : 'rolling_fork'
           : track.id === 'picnic'
-          ? Math.random() < 0.55
+          ? rng() < 0.55
             ? 'ice_cube'
             : 'ketchup_spill'
-          : Math.random() < 0.45
+          : rng() < 0.45
           ? 'rolling_fork'
-          : Math.random() < 0.5
+          : rng() < 0.5
           ? 'ice_cube'
           : 'ketchup_spill';
 
@@ -149,7 +187,7 @@ function buildTrackEntities(track: TrackConfig, trackLengthPx: number): TrackEnt
         lane,
         yOffset: 0,
         collectedOrHit: false,
-        bobPhase: Math.random() * Math.PI * 2,
+        bobPhase: rng() * Math.PI * 2,
       });
       cursor += 210;
     } else {
@@ -161,7 +199,7 @@ function buildTrackEntities(track: TrackConfig, trackLengthPx: number): TrackEnt
           ? ['ice_cube', 'ketchup_spill']
           : ['rolling_fork', 'ice_cube', 'ketchup_spill'];
 
-      const h1 = hazardPool[Math.floor(Math.random() * hazardPool.length)];
+      const h1 = hazardPool[Math.floor(rng() * hazardPool.length)];
       entities.push({
         id: idCounter++,
         type: h1,
@@ -172,9 +210,9 @@ function buildTrackEntities(track: TrackConfig, trackLengthPx: number): TrackEnt
         bobPhase: 0,
       });
 
-      if (track.id !== 'diner' || Math.random() < 0.45) {
+      if (track.id !== 'diner' || rng() < 0.45) {
         const secondLane = (lane + 2) % 4;
-        const h2 = hazardPool[Math.floor(Math.random() * hazardPool.length)];
+        const h2 = hazardPool[Math.floor(rng() * hazardPool.length)];
         entities.push({
           id: idCounter++,
           type: h2,
@@ -213,7 +251,12 @@ export function RacingCanvas({
   onToggleSound,
   onRaceFinish,
   onExitRace,
+  multiplayer,
 }: RacingCanvasProps) {
+  const isMultiplayer = Boolean(multiplayer);
+  const mpRoomRef = useRef<RoomSnapshot | null>(multiplayer?.room ?? null);
+  mpRoomRef.current = multiplayer?.room ?? null;
+
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const [paused, setPaused] = useState(false);
@@ -249,6 +292,7 @@ export function RacingCanvas({
   }, []);
 
   const togglePause = useCallback(() => {
+    if (isMultiplayer) return;
     setPaused((prev) => {
       const next = !prev;
       pausedRef.current = next;
@@ -313,36 +357,112 @@ export function RacingCanvas({
 
     const geo = getTrackGeometry(canvasW, canvasH);
 
-    // Choose 3 AI rivals
-    const rivals = RACERS.filter((r) => r.id !== playerRacerId).slice(0, 3);
-    const playerCfg = getRacerById(playerRacerId);
-    const lineupConfigs = [playerCfg, ...rivals];
+    // Preload real photographic track backdrop for parallax horizon
+    const backdropImg = new Image();
+    backdropImg.src = track.previewImage;
 
-    // Starting grid positions (all aligned at x = 0, spaced across the 4 lanes)
-    const racers: ActiveRacer[] = lineupConfigs.map((cfg, idx) => ({
-      config: cfg,
-      isPlayer: idx === 0,
-      worldX: 0,
-      y: geo.laneCenters[idx],
-      vy: 0,
-      speed: 0,
-      wheelAngle: 0,
-      boostTimer: 0,
-      turboCharge: idx === 0 ? 60 : 40,
-      wobbleTimer: 0,
-      finished: false,
-      finishTimeMs: 0,
-      aiPreferredLaneOffset: (Math.random() - 0.5) * 14,
-      aiDecisionTimer: 0.2 + Math.random() * 0.4,
-      aiSpeedJitter: 0.96 + Math.random() * 0.08,
-    }));
+    const mpConfig = multiplayer;
+    const isMp = Boolean(mpConfig);
+    const mpRoom = mpConfig?.room ?? null;
+    const mpLocalId = mpConfig?.localPlayerId ?? '';
+    const mpIsHost = Boolean(mpRoom && mpRoom.hostId === mpLocalId);
+    const mpRaceId = mpRoom?.raceId ?? 0;
+    const mpStartAtMs = mpRoom?.raceStartAtMs ?? null;
 
-    const entities = buildTrackEntities(track, trackLengthPx);
+    let racers: ActiveRacer[];
+    if (mpRoom) {
+      racers = [];
+      for (const p of mpRoom.players) {
+        const cfg = getRacerById(p.racerId);
+        const isLocal = p.id === mpLocalId;
+        racers.push({
+          slotId: p.id,
+          displayName: p.name,
+          config: cfg,
+          isPlayer: isLocal,
+          isRemoteHuman: !isLocal,
+          isAiBot: false,
+          connected: p.connected,
+          worldX: 0,
+          y: geo.laneCenters[Math.min(3, Math.max(0, p.lane))],
+          vy: 0,
+          speed: 0,
+          wheelAngle: 0,
+          boostTimer: 0,
+          turboCharge: isLocal ? 60 : 40,
+          wobbleTimer: 0,
+          finished: false,
+          finishTimeMs: 0,
+          aiPreferredLaneOffset: 0,
+          aiDecisionTimer: 0.3,
+          aiSpeedJitter: 1,
+        });
+      }
+      for (const ai of mpRoom.aiRacers) {
+        const cfg = getRacerById(ai.racerId);
+        racers.push({
+          slotId: ai.id,
+          displayName: ai.name,
+          config: cfg,
+          isPlayer: false,
+          isRemoteHuman: false,
+          isAiBot: true,
+          connected: true,
+          worldX: 0,
+          y: geo.laneCenters[Math.min(3, Math.max(0, ai.lane))],
+          vy: 0,
+          speed: 0,
+          wheelAngle: 0,
+          boostTimer: 0,
+          turboCharge: 40,
+          wobbleTimer: 0,
+          finished: false,
+          finishTimeMs: 0,
+          aiPreferredLaneOffset: (Math.random() - 0.5) * 14,
+          aiDecisionTimer: 0.2 + Math.random() * 0.4,
+          aiSpeedJitter: 0.95 + Math.random() * 0.08,
+        });
+      }
+    } else {
+      // Single-player: Choose 3 AI rivals
+      const rivals = RACERS.filter((r) => r.id !== playerRacerId).slice(0, 3);
+      const playerCfg = getRacerById(playerRacerId);
+      const lineupConfigs = [playerCfg, ...rivals];
+
+      racers = lineupConfigs.map((cfg, idx) => ({
+        slotId: idx === 0 ? 'local-player' : `sp-ai-${idx}`,
+        displayName: cfg.name,
+        config: cfg,
+        isPlayer: idx === 0,
+        isRemoteHuman: false,
+        isAiBot: idx !== 0,
+        connected: true,
+        worldX: 0,
+        y: geo.laneCenters[idx],
+        vy: 0,
+        speed: 0,
+        wheelAngle: 0,
+        boostTimer: 0,
+        turboCharge: idx === 0 ? 60 : 40,
+        wobbleTimer: 0,
+        finished: false,
+        finishTimeMs: 0,
+        aiPreferredLaneOffset: (Math.random() - 0.5) * 14,
+        aiDecisionTimer: 0.2 + Math.random() * 0.4,
+        aiSpeedJitter: 0.96 + Math.random() * 0.08,
+      }));
+    }
+
+    const playerRef = racers.find((r) => r.isPlayer) ?? racers[0];
+    const racerBySlot = new Map<string, ActiveRacer>();
+    for (const r of racers) racerBySlot.set(r.slotId, r);
+
+    const entities = buildTrackEntities(track, trackLengthPx, mpRoom?.raceSeed);
     const particles: Particle[] = [];
     const callouts: FloatingCallout[] = [];
     let calloutId = 1;
 
-    let countdownTimer = 2.6; // 3..2..1..GO!
+    let countdownTimer = 2.6; // Used in single-player
     let lastCountdownPlayed = 4;
     let raceStarted = false;
     let elapsedMs = 0;
@@ -350,10 +470,69 @@ export function RacingCanvas({
     let postFinishTimer = -1;
     let resultEmitted = false;
     let goBannerTimer = 0;
+    let netSendAccum = 0;
 
     let lastTs = performance.now();
     let rafId = 0;
     let hudTick = 0;
+
+    const unsubRaceUpdate = isMp
+      ? multiplayerClient.onRaceUpdate((incomingRaceId, _fromId, packets) => {
+          if (incomingRaceId !== mpRaceId) return;
+          for (const pkt of packets) {
+            const target = racerBySlot.get(pkt.id);
+            if (!target || target.isPlayer) continue;
+            // Ignore AI packets if we are the host (we own AI physics)
+            if (target.isAiBot && mpIsHost) continue;
+            target.netTargetX = pkt.x;
+            target.netTargetY = pkt.y;
+            target.netTargetVy = pkt.vy;
+            target.netTargetSpeed = pkt.speed;
+            target.netTargetBoost = pkt.boost;
+            target.netTargetWobble = pkt.wobble;
+            target.netLastTs = pkt.ts;
+            if (pkt.finished && !target.finished) {
+              target.finished = true;
+              target.finishTimeMs = pkt.finishTimeMs ?? elapsedMs;
+            }
+          }
+        })
+      : null;
+
+    const unsubRoomConn = isMp
+      ? multiplayerClient.onRoom((latestRoom) => {
+          if (!latestRoom) return;
+          for (const p of latestRoom.players) {
+            const r = racerBySlot.get(p.id);
+            if (r) r.connected = p.connected;
+          }
+        })
+      : null;
+
+    const unsubStandings = isMp
+      ? multiplayerClient.onStandings((incomingRaceId, serverStandings) => {
+          if (incomingRaceId !== mpRaceId || resultEmitted) return;
+          resultEmitted = true;
+          const myStanding =
+            serverStandings.find((s) => s.playerId && s.playerId === mpLocalId) ??
+            serverStandings.find((s) => s.isPlayer && s.name === playerRef.displayName) ??
+            serverStandings[0];
+          const pos = myStanding?.position ?? 1;
+          const prizeMultiplier =
+            pos === 1 ? 1 : pos === 2 ? 0.65 : pos === 3 ? 0.4 : 0.25;
+          const prizeCoins = Math.round(track.rewardBonus * prizeMultiplier);
+          soundEngine.playVictory(pos === 1);
+          onRaceFinish({
+            trackId: track.id,
+            playerPosition: pos,
+            playerTimeMs: myStanding?.finishTimeMs ?? Math.round(elapsedMs),
+            coinsCollected,
+            prizeCoins,
+            isNewRecord: false,
+            standings: serverStandings,
+          });
+        })
+      : null;
 
     const spawnParticles = (
       x: number,
@@ -450,13 +629,21 @@ export function RacingCanvas({
       lastTs = now;
       const dt = Math.min(rawDt, 0.05);
 
-      if (!pausedRef.current) {
-        const player = racers[0];
+      if (isMp || !pausedRef.current) {
+        const player = playerRef;
 
-        // Countdown phase
+        // Countdown phase (synchronized to server clock in multiplayer)
         if (!raceStarted) {
-          countdownTimer -= dt;
-          const stepNum = countdownTimer > 1.8 ? 3 : countdownTimer > 1.0 ? 2 : countdownTimer > 0.25 ? 1 : 0;
+          let remainingSec: number;
+          if (isMp && mpStartAtMs !== null) {
+            remainingSec = (mpStartAtMs - multiplayerClient.getServerNowMs()) / 1000;
+          } else {
+            countdownTimer -= dt;
+            remainingSec = countdownTimer - 0.2;
+          }
+
+          const stepNum =
+            remainingSec > 2.0 ? 3 : remainingSec > 1.0 ? 2 : remainingSec > 0.0 ? 1 : 0;
 
           if (stepNum !== lastCountdownPlayed) {
             lastCountdownPlayed = stepNum;
@@ -480,21 +667,38 @@ export function RacingCanvas({
             }
           }
 
-          if (countdownTimer <= 0.2) {
+          if (remainingSec <= 0) {
             raceStarted = true;
             goBannerTimer = 0.85;
             soundEngine.startMusic();
           }
         } else {
           if (goBannerTimer > 0) goBannerTimer -= dt;
-          if (!player.finished) {
-            elapsedMs += dt * 1000;
+          if (isMp && mpStartAtMs !== null) {
+            elapsedMs = Math.max(0, multiplayerClient.getServerNowMs() - mpStartAtMs);
           } else {
             elapsedMs += dt * 1000;
           }
 
           // Update racers
           for (const r of racers) {
+            // Smoothly extrapolate & interpolate remote human racers from 1Hz Firestore snapshots
+            if (r.isRemoteHuman) {
+              if (r.netTargetX !== undefined && r.netTargetY !== undefined) {
+                const extrapolateSpeed = r.finished ? 140 : (r.netTargetSpeed ?? r.speed);
+                r.netTargetX += extrapolateSpeed * dt;
+                const lerpFactor = 1 - Math.exp(-6.5 * dt);
+                r.worldX += (r.netTargetX - r.worldX) * lerpFactor;
+                r.y += (r.netTargetY - r.y) * lerpFactor;
+                r.vy = r.netTargetVy ?? 0;
+                r.speed = r.netTargetSpeed ?? r.speed;
+                r.boostTimer = r.netTargetBoost ? 0.5 : 0;
+                r.wobbleTimer = r.netTargetWobble ? 0.4 : 0;
+                r.wheelAngle += (r.speed * dt) / 14;
+              }
+              continue;
+            }
+
             const engineBonus = r.isPlayer ? upgrades.engine * 24 : 0;
             const turboDurationBonus = r.isPlayer ? upgrades.turbo * 0.28 : 0;
             const handlingBonus = r.isPlayer ? upgrades.handling * 28 : 0;
@@ -645,26 +849,26 @@ export function RacingCanvas({
                       coinsCollected += 1;
                       r.turboCharge = Math.min(100, r.turboCharge + 6);
                       soundEngine.playCoin();
-                      addCallout(ent.x, entY - 22, '+1 COIN', '#CA8A04');
+                      addCallout(ent.x, entY - 22, '+1 COIN', '#C88926');
                     }
-                    spawnParticles(ent.x, entY, 8, ['#FACC15', '#FEF08A', '#F59E0B'], 'star', 0.8);
+                    spawnParticles(ent.x, entY, 8, ['#EDAE49', '#F2E8CF', '#D1495B'], 'star', 0.8);
                   } else if (ent.type === 'boost_pad') {
                     if (r.boostTimer < 0.9) {
                       r.boostTimer = 1.15 + (r.isPlayer ? upgrades.turbo * 0.2 : 0);
                       if (r.isPlayer) {
                         soundEngine.playBoost();
-                        addCallout(ent.x, entY - 26, 'SPEED BOOST!', '#EA580C');
+                        addCallout(ent.x, entY - 26, 'SPEED BOOST!', '#D1495B');
                       }
-                      spawnParticles(ent.x, entY, 10, ['#F97316', '#FDE047']);
+                      spawnParticles(ent.x, entY, 10, ['#D1495B', '#EDAE49']);
                     }
                   } else if (ent.type === 'fizz_can') {
                     ent.collectedOrHit = true;
                     r.turboCharge = Math.min(100, r.turboCharge + 38);
                     if (r.isPlayer) {
                       soundEngine.playFizz();
-                      addCallout(ent.x, entY - 24, '+TURBO!', '#0891B2');
+                      addCallout(ent.x, entY - 24, '+TURBO!', '#386641');
                     }
-                    spawnParticles(ent.x, entY, 10, ['#06B6D4', '#BAE6FD', '#FDE047']);
+                    spawnParticles(ent.x, entY, 10, ['#6A994E', '#EDAE49', '#F2E8CF']);
                   } else {
                     // Obstacle hit!
                     ent.collectedOrHit = true;
@@ -678,14 +882,14 @@ export function RacingCanvas({
                           : ent.type === 'ice_cube'
                           ? 'SLIP!'
                           : 'BUMP!';
-                      addCallout(ent.x, entY - 24, label, '#DC2626');
+                      addCallout(ent.x, entY - 24, label, '#D1495B');
                     }
                     const splashColors =
                       ent.type === 'ketchup_spill'
-                        ? ['#DC2626', '#EF4444']
+                        ? ['#D1495B', '#A93444']
                         : ent.type === 'ice_cube'
-                        ? ['#BAE6FD', '#38BDF8', '#FFFFFF']
-                        : ['#94A3B8', '#CBD5E1'];
+                        ? ['#F2E8CF', '#6A994E', '#FAF4E4']
+                        : ['#5C4332', '#3D2B1F'];
                     spawnParticles(ent.x, entY, 12, splashColors);
                   }
                 }
@@ -698,21 +902,72 @@ export function RacingCanvas({
               r.finishTimeMs = elapsedMs;
 
               if (r.isPlayer) {
-                postFinishTimer = 1.45;
+                if (isMp) {
+                  multiplayerClient.sendRaceFinish(mpRaceId, Math.round(elapsedMs), coinsCollected);
+                } else {
+                  postFinishTimer = 1.45;
+                }
                 // Confetti explosion at finish line!
                 spawnParticles(
                   r.worldX,
                   r.y - 30,
                   55,
-                  ['#EF4444', '#FACC15', '#22C55E', '#3B82F6', '#EC4899'],
+                  ['#D1495B', '#EDAE49', '#6A994E', '#386641', '#F2E8CF'],
                   'rect',
                   1.9
                 );
+              } else if (isMp && mpIsHost && r.isAiBot) {
+                multiplayerClient.sendAiFinish(mpRaceId, r.slotId, Math.round(elapsedMs));
               }
             }
           }
 
-          if (postFinishTimer > 0) {
+          // Send quota-safe throttled multiplayer telemetry (>= 1.0s for Firestore)
+          if (isMp) {
+            netSendAccum += dt;
+            if (netSendAccum >= 1.0) {
+              netSendAccum = 0;
+              const nowServer = multiplayerClient.getServerNowMs();
+              const aiStates: LiveRacerPacket[] | undefined = mpIsHost
+                ? racers
+                    .filter((r) => r.isAiBot)
+                    .map((r) => ({
+                      id: r.slotId,
+                      x: Math.round(r.worldX * 10) / 10,
+                      y: Math.round(r.y * 10) / 10,
+                      vy: Math.round(r.vy),
+                      speed: Math.round(r.speed),
+                      boost: r.boostTimer > 0,
+                      wobble: r.wobbleTimer > 0,
+                      coins: 0,
+                      progress: Math.min(1, Math.max(0, r.worldX / trackLengthPx)),
+                      finished: r.finished,
+                      finishTimeMs: r.finished ? Math.round(r.finishTimeMs) : undefined,
+                      ts: nowServer,
+                    }))
+                : undefined;
+
+              multiplayerClient.sendRaceState(
+                mpRaceId,
+                {
+                  x: Math.round(player.worldX * 10) / 10,
+                  y: Math.round(player.y * 10) / 10,
+                  vy: Math.round(player.vy),
+                  speed: Math.round(player.speed),
+                  boost: player.boostTimer > 0,
+                  wobble: player.wobbleTimer > 0,
+                  coins: coinsCollected,
+                  progress: Math.min(1, Math.max(0, player.worldX / trackLengthPx)),
+                  finished: player.finished,
+                  finishTimeMs: player.finished ? Math.round(player.finishTimeMs) : undefined,
+                  ts: nowServer,
+                },
+                aiStates
+              );
+            }
+          }
+
+          if (!isMp && postFinishTimer > 0) {
             postFinishTimer -= dt;
             if (postFinishTimer <= 0) {
               emitResults();
@@ -749,7 +1004,7 @@ export function RacingCanvas({
       }
 
       // RENDER FRAME
-      const player = racers[0];
+      const player = playerRef;
       const cameraX = player.worldX - 240;
       const timeSec = now / 1000;
 
@@ -757,8 +1012,24 @@ export function RacingCanvas({
       ctx.scale(dpr, dpr);
       ctx.clearRect(0, 0, canvasW, canvasH);
 
-      // 1. Track & Scenery
-      drawTrackEnvironment(ctx, track, geo, cameraX, trackLengthPx);
+      // 1. Track & Scenery (with real scrolling photographic horizon)
+      drawTrackEnvironment(ctx, track, geo, cameraX, trackLengthPx, backdropImg);
+
+      // Subtle kinetic speed lines when player is boosting
+      if (player.boostTimer > 0) {
+        ctx.save();
+        ctx.strokeStyle = 'rgba(250, 244, 228, 0.35)';
+        ctx.lineWidth = 2;
+        for (let i = 0; i < 10; i++) {
+          const ly = geo.roadTop + 16 + ((i * 37) % (geo.roadBottom - geo.roadTop - 32));
+          const lx = canvasW - (((timeSec * 1400 + i * 190) % (canvasW + 220)) - 110);
+          ctx.beginPath();
+          ctx.moveTo(lx, ly);
+          ctx.lineTo(lx + 75 + (i % 3) * 28, ly);
+          ctx.stroke();
+        }
+        ctx.restore();
+      }
 
       // 2. Track Entities in view
       for (const ent of entities) {
@@ -787,17 +1058,22 @@ export function RacingCanvas({
           timeSec,
         });
 
-        // Subtle name tag above player or close rival
+        // Name tag above racer (with Reconnecting flag if remote human dropped)
         ctx.save();
         ctx.font = r.isPlayer ? '700 12px "Plus Jakarta Sans", sans-serif' : '600 11px "Plus Jakarta Sans", sans-serif';
         ctx.textAlign = 'center';
-        const tagText = r.isPlayer ? `YOU · ${r.config.name}` : r.config.name;
+        const baseName = r.isPlayer ? `YOU · ${r.displayName}` : r.displayName;
+        const tagText = !r.connected && r.isRemoteHuman ? `${baseName} · RECONNECTING` : baseName;
         const textWidth = ctx.measureText(tagText).width;
-        ctx.fillStyle = r.isPlayer ? 'rgba(15, 23, 42, 0.85)' : 'rgba(15, 23, 42, 0.55)';
+        ctx.fillStyle = r.isPlayer
+          ? '#3D2B1F'
+          : !r.connected && r.isRemoteHuman
+          ? 'rgba(209, 73, 91, 0.92)'
+          : 'rgba(61, 43, 31, 0.78)';
         ctx.beginPath();
         ctx.roundRect(sx - textWidth / 2 - 7, r.y - 44, textWidth + 14, 18, 4);
         ctx.fill();
-        ctx.fillStyle = r.isPlayer ? '#FACC15' : '#F8FAFC';
+        ctx.fillStyle = r.isPlayer ? '#EDAE49' : '#F2E8CF';
         ctx.fillText(tagText, sx, r.y - 31);
         ctx.restore();
       }
@@ -830,7 +1106,7 @@ export function RacingCanvas({
         ctx.font = '800 15px "Bricolage Grotesque", sans-serif';
         ctx.textAlign = 'center';
         ctx.lineWidth = 3.5;
-        ctx.strokeStyle = '#FFFFFF';
+        ctx.strokeStyle = '#F2E8CF';
         ctx.strokeText(c.text, sx, c.y);
         ctx.fillStyle = c.color;
         ctx.fillText(c.text, sx, c.y);
@@ -839,7 +1115,11 @@ export function RacingCanvas({
 
       // 6. Countdown Traffic Light or GO! or FINISH! Overlay on Canvas
       if (!raceStarted) {
-        const stepNum = countdownTimer > 1.8 ? 3 : countdownTimer > 1.0 ? 2 : countdownTimer > 0.25 ? 1 : 0;
+        const rem =
+          isMp && mpStartAtMs !== null
+            ? (mpStartAtMs - multiplayerClient.getServerNowMs()) / 1000
+            : countdownTimer - 0.2;
+        const stepNum = rem > 2.0 ? 3 : rem > 1.0 ? 2 : rem > 0.0 ? 1 : 0;
         drawTrafficCountdown(ctx, canvasW, canvasH, stepNum);
       } else if (goBannerTimer > 0) {
         ctx.save();
@@ -847,9 +1127,9 @@ export function RacingCanvas({
         ctx.font = '800 54px "Bricolage Grotesque", sans-serif';
         ctx.textAlign = 'center';
         ctx.lineWidth = 7;
-        ctx.strokeStyle = '#0F172A';
+        ctx.strokeStyle = '#3D2B1F';
         ctx.strokeText('GO!', canvasW / 2, canvasH * 0.34);
-        ctx.fillStyle = '#4ADE80';
+        ctx.fillStyle = '#6A994E';
         ctx.fillText('GO!', canvasW / 2, canvasH * 0.34);
         ctx.restore();
       }
@@ -859,9 +1139,9 @@ export function RacingCanvas({
         ctx.font = '800 52px "Bricolage Grotesque", sans-serif';
         ctx.textAlign = 'center';
         ctx.lineWidth = 7;
-        ctx.strokeStyle = '#0F172A';
+        ctx.strokeStyle = '#3D2B1F';
         ctx.strokeText('FINISH!', canvasW / 2, canvasH * 0.34);
-        ctx.fillStyle = '#FACC15';
+        ctx.fillStyle = '#EDAE49';
         ctx.fillText('FINISH!', canvasW / 2, canvasH * 0.34);
         ctx.restore();
       }
@@ -879,12 +1159,16 @@ export function RacingCanvas({
           return b.worldX - a.worldX;
         });
         const pos = ranked.findIndex((r) => r.isPlayer) + 1;
+        const remHud =
+          isMp && mpStartAtMs !== null
+            ? (mpStartAtMs - multiplayerClient.getServerNowMs()) / 1000
+            : countdownTimer - 0.2;
         const cStep = !raceStarted
-          ? countdownTimer > 1.8
+          ? remHud > 2.0
             ? 3
-            : countdownTimer > 1.0
+            : remHud > 1.0
             ? 2
-            : countdownTimer > 0.25
+            : remHud > 0.0
             ? 1
             : 0
           : -1;
@@ -898,8 +1182,8 @@ export function RacingCanvas({
           countdownStep: cStep,
           finishedBanner: player.finished,
           progressList: racers.map((r) => ({
-            id: r.config.id,
-            name: r.config.name,
+            id: r.slotId,
+            name: r.displayName,
             isPlayer: r.isPlayer,
             progress: Math.max(0, Math.min(1, r.worldX / trackLengthPx)),
             color: r.config.accentColor,
@@ -914,41 +1198,44 @@ export function RacingCanvas({
 
     return () => {
       cancelAnimationFrame(rafId);
+      unsubRaceUpdate?.();
+      unsubRoomConn?.();
+      unsubStandings?.();
       soundEngine.stopMusic();
     };
-  }, [playerRacerId, track, trackLengthPx, upgrades, raceKey, onRaceFinish]);
+  }, [playerRacerId, track, trackLengthPx, upgrades, raceKey, onRaceFinish, multiplayer?.room.raceId, multiplayer?.localPlayerId]);
 
   const posSuffix = hud.position === 1 ? 'st' : hud.position === 2 ? 'nd' : hud.position === 3 ? 'rd' : 'th';
   const turboReady = hud.turboCharge >= 25;
 
   return (
-    <div ref={containerRef} className="w-full max-w-[1160px] mx-auto flex flex-col gap-3">
-      {/* Compact Race HUD */}
-      <div className="bg-white border border-stone-200 rounded-xl px-4 py-2.5 flex flex-wrap items-center justify-between gap-4 shadow-xs">
-        <div className="flex items-center gap-6">
+    <div ref={containerRef} className="w-full max-w-[1160px] mx-auto flex flex-col gap-3.5">
+      {/* Arcade Race Scoreboard HUD */}
+      <div className="bg-[#386641] text-[#F2E8CF] border-[2.5px] border-[#3D2B1F] shadow-[4px_4px_0_#3D2B1F] rounded-xl px-4 py-2.5 flex flex-wrap items-center justify-between gap-4">
+        <div className="flex items-center gap-5">
           <div>
-            <div className="text-xs text-stone-500 font-medium">Position</div>
-            <div className="text-2xl font-display font-extrabold text-stone-900 tabular-nums leading-tight">
+            <div className="text-[11px] text-[#F2E8CF]/75 font-semibold">Position</div>
+            <div className="text-2xl font-display font-extrabold text-[#EDAE49] tabular-nums leading-tight">
               {hud.position}
-              <span className="text-sm font-semibold text-stone-500">{posSuffix} / 4</span>
+              <span className="text-sm font-semibold text-[#F2E8CF]/80">{posSuffix} / 4</span>
             </div>
           </div>
 
-          <div className="h-8 w-px bg-stone-200" aria-hidden="true" />
+          <div className="h-8 w-[2px] bg-[#F2E8CF]/20" aria-hidden="true" />
 
           <div>
-            <div className="text-xs text-stone-500 font-medium">Race Time</div>
-            <div className="text-xl font-mono font-bold text-stone-900 tabular-nums leading-tight">
+            <div className="text-[11px] text-[#F2E8CF]/75 font-semibold">Race Time</div>
+            <div className="text-xl font-mono font-bold text-[#F2E8CF] tabular-nums leading-tight">
               {formatRaceTime(hud.elapsedMs)}
             </div>
           </div>
 
-          <div className="h-8 w-px bg-stone-200 hidden sm:block" aria-hidden="true" />
+          <div className="h-8 w-[2px] bg-[#F2E8CF]/20 hidden sm:block" aria-hidden="true" />
 
           <div className="hidden sm:block">
-            <div className="text-xs text-stone-500 font-medium">Coins</div>
-            <div className="text-xl font-mono font-bold text-amber-600 tabular-nums leading-tight flex items-center gap-1.5">
-              <Coins className="w-4 h-4 text-amber-500" />
+            <div className="text-[11px] text-[#F2E8CF]/75 font-semibold">Coins</div>
+            <div className="text-xl font-mono font-bold text-[#EDAE49] tabular-nums leading-tight flex items-center gap-1.5">
+              <Coins className="w-4 h-4 text-[#EDAE49]" />
               {hud.coinsCollected}
             </div>
           </div>
@@ -956,14 +1243,14 @@ export function RacingCanvas({
 
         {/* Live Progress Track Bar (Start -> Finish) */}
         <div className="flex-1 min-w-[210px] max-w-md hidden md:flex flex-col gap-1">
-          <div className="flex items-center justify-between text-xs text-stone-500 font-medium">
+          <div className="flex items-center justify-between text-xs text-[#F2E8CF]/85 font-semibold">
             <span>Start</span>
-            <span>{track.name}</span>
-            <span className="inline-flex items-center gap-1 text-stone-700 font-semibold">
-              <Flag className="w-3 h-3 text-red-600" /> Finish
+            <span className="text-[#EDAE49]">{track.name}</span>
+            <span className="inline-flex items-center gap-1 text-[#F2E8CF] font-bold">
+              <Flag className="w-3 h-3 text-[#D1495B] fill-[#D1495B]" /> Finish
             </span>
           </div>
-          <div className="relative h-3 bg-stone-100 border border-stone-200 rounded-full overflow-visible">
+          <div className="relative h-3.5 bg-[#3D2B1F] border border-[#F2E8CF]/30 rounded-full overflow-visible">
             {hud.progressList.map((r) => (
               <div
                 key={r.id}
@@ -974,8 +1261,8 @@ export function RacingCanvas({
                 }}
                 className={`absolute top-1/2 -translate-y-1/2 rounded-full transition-transform duration-75 ${
                   r.isPlayer
-                    ? 'w-4 h-4 ring-2 ring-amber-400 z-20 shadow-sm'
-                    : 'w-3 h-3 opacity-80 z-10'
+                    ? 'w-4 h-4 ring-2 ring-[#EDAE49] z-20'
+                    : 'w-3 h-3 opacity-85 z-10'
                 }`}
               />
             ))}
@@ -983,18 +1270,18 @@ export function RacingCanvas({
         </div>
 
         {/* Turbo Meter + Utility Controls */}
-        <div className="flex items-center gap-3">
+        <div className="flex items-center gap-2.5">
           <div className="w-32">
-            <div className="flex items-center justify-between text-xs font-medium mb-1">
-              <span className="text-stone-600">Turbo</span>
-              <span className={`tabular-nums font-bold ${turboReady ? 'text-orange-600' : 'text-stone-400'}`}>
+            <div className="flex items-center justify-between text-xs font-semibold mb-1">
+              <span className="text-[#F2E8CF]/85">Turbo</span>
+              <span className={`tabular-nums font-bold ${turboReady ? 'text-[#EDAE49]' : 'text-[#F2E8CF]/55'}`}>
                 {hud.isBoosting ? 'ACTIVE' : turboReady ? 'READY' : `${hud.turboCharge}%`}
               </span>
             </div>
-            <div className="h-2.5 bg-stone-100 border border-stone-200 rounded-full overflow-hidden">
+            <div className="h-3 bg-[#3D2B1F] border border-[#F2E8CF]/30 rounded-full overflow-hidden">
               <div
                 className={`h-full transition-all duration-100 ${
-                  hud.isBoosting ? 'bg-amber-400' : turboReady ? 'bg-orange-500' : 'bg-stone-300'
+                  hud.isBoosting ? 'bg-[#EDAE49]' : turboReady ? 'bg-[#D1495B]' : 'bg-[#6A994E]'
                 }`}
                 style={{ width: `${hud.turboCharge}%` }}
               />
@@ -1005,65 +1292,75 @@ export function RacingCanvas({
             type="button"
             onClick={onToggleSound}
             aria-label={soundMuted ? 'Unmute sound' : 'Mute sound'}
-            className="p-2.5 rounded-lg border border-stone-200 bg-white text-stone-700 hover:bg-stone-100 transition-colors cursor-pointer"
+            className="game-btn p-2 rounded-lg bg-[#F2E8CF] text-[#3D2B1F] hover:bg-[#FAF4E4] cursor-pointer"
           >
             {soundMuted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
           </button>
 
-          <button
-            type="button"
-            onClick={togglePause}
-            aria-label={paused ? 'Resume race' : 'Pause race'}
-            className="p-2.5 rounded-lg border border-stone-200 bg-white text-stone-700 hover:bg-stone-100 transition-colors cursor-pointer"
-          >
-            {paused ? <Play className="w-4 h-4" /> : <Pause className="w-4 h-4" />}
-          </button>
+          {!isMultiplayer && (
+            <>
+              <button
+                type="button"
+                onClick={togglePause}
+                aria-label={paused ? 'Resume race' : 'Pause race'}
+                className="game-btn p-2 rounded-lg bg-[#F2E8CF] text-[#3D2B1F] hover:bg-[#FAF4E4] cursor-pointer"
+              >
+                {paused ? <Play className="w-4 h-4" /> : <Pause className="w-4 h-4" />}
+              </button>
 
-          <button
-            type="button"
-            onClick={restartCurrentRace}
-            aria-label="Restart race"
-            className="p-2.5 rounded-lg border border-stone-200 bg-white text-stone-700 hover:bg-stone-100 transition-colors cursor-pointer"
-          >
-            <RotateCcw className="w-4 h-4" />
-          </button>
+              <button
+                type="button"
+                onClick={restartCurrentRace}
+                aria-label="Restart race"
+                className="game-btn p-2 rounded-lg bg-[#F2E8CF] text-[#3D2B1F] hover:bg-[#FAF4E4] cursor-pointer"
+              >
+                <RotateCcw className="w-4 h-4" />
+              </button>
+            </>
+          )}
         </div>
       </div>
 
-      {/* Main 2D Race Canvas */}
-      <div className="relative rounded-2xl overflow-hidden border border-stone-300 bg-stone-900 shadow-md">
+      {/* Main 2D Race Canvas Cabinet Frame */}
+      <div className="relative rounded-2xl overflow-hidden border-[3px] border-[#3D2B1F] bg-[#3D2B1F] shadow-[6px_6px_0_#3D2B1F]">
         <canvas
           ref={canvasRef}
           className="w-full aspect-[1040/480] block select-none"
         />
 
-        {/* Pause Overlay */}
-        {paused && (
-          <div className="absolute inset-0 bg-stone-950/65 backdrop-blur-xs flex items-center justify-center p-6 z-30">
-            <div className="bg-white border border-stone-200 rounded-2xl p-6 w-full max-w-sm text-center shadow-xl">
-              <h2 className="text-2xl font-display font-bold text-stone-900">Race Paused</h2>
-              <p className="text-sm text-stone-600 mt-1 mb-6">
+        {isMultiplayer && hud.finishedBanner && (
+          <div className="absolute bottom-4 left-1/2 -translate-x-1/2 bg-[#3D2B1F]/90 text-[#EDAE49] border-2 border-[#EDAE49] rounded-xl px-4 py-2 text-xs font-extrabold z-20 whitespace-nowrap">
+            Crossed the finish line! Waiting for remaining racers...
+          </div>
+        )}
+
+        {/* Pause Overlay (single-player only) */}
+        {!isMultiplayer && paused && (
+          <div className="absolute inset-0 bg-[#3D2B1F]/70 backdrop-blur-[2px] flex items-center justify-center p-6 z-30">
+            <div className="game-panel rounded-2xl p-6 w-full max-w-sm text-center">
+              <h2 className="text-2xl font-display font-extrabold text-[#3D2B1F]">Race Paused</h2>
+              <p className="text-sm text-[#5C4332] mt-1 mb-6 font-medium">
                 Take a breather or jump right back onto {track.name}.
               </p>
               <div className="flex flex-col gap-2.5">
                 <button
                   type="button"
                   onClick={togglePause}
-                  className="w-full py-2.5 px-4 rounded-lg bg-orange-600 text-white font-semibold hover:bg-orange-500 transition-colors cursor-pointer whitespace-nowrap"
+                  className="game-btn w-full py-2.5 px-4 rounded-lg bg-[#D1495B] text-[#FAF4E4] font-bold hover:bg-[#A93444] cursor-pointer whitespace-nowrap"
                 >
                   Resume Race
                 </button>
                 <button
                   type="button"
                   onClick={restartCurrentRace}
-                  className="w-full py-2.5 px-4 rounded-lg border border-stone-200 bg-stone-50 text-stone-800 font-semibold hover:bg-stone-100 transition-colors cursor-pointer whitespace-nowrap"
+                  className="game-btn w-full py-2.5 px-4 rounded-lg bg-[#EDAE49] text-[#3D2B1F] font-bold hover:bg-[#f2bb62] cursor-pointer whitespace-nowrap"
                 >
                   Restart Track
                 </button>
                 <button
                   type="button"
                   onClick={onExitRace}
-                  className="w-full py-2.5 px-4 rounded-lg text-stone-600 font-medium hover:bg-stone-100 transition-colors cursor-pointer whitespace-nowrap"
+                  className="w-full py-2.5 px-4 rounded-lg text-[#3D2B1F] font-semibold hover:bg-[#E5D6B3] transition-colors cursor-pointer whitespace-nowrap"
                 >
                   Back to Garage
                 </button>
@@ -1073,8 +1370,8 @@ export function RacingCanvas({
         )}
       </div>
 
-      {/* Tactile Touch / Mouse & Keyboard Control Strip */}
-      <div className="bg-white border border-stone-200 rounded-xl px-4 py-2.5 flex flex-wrap items-center justify-between gap-4">
+      {/* Tactile Arcade Button Strip */}
+      <div className="game-panel-sm rounded-xl px-4 py-2.5 flex flex-wrap items-center justify-between gap-4">
         <div className="flex items-center gap-2">
           <button
             type="button"
@@ -1087,7 +1384,7 @@ export function RacingCanvas({
             onPointerLeave={() => {
               inputRef.current.up = false;
             }}
-            className="min-h-[44px] px-4 py-2 rounded-lg border border-stone-200 bg-stone-50 active:bg-stone-200 text-stone-800 font-semibold text-sm flex items-center gap-1.5 select-none cursor-pointer whitespace-nowrap"
+            className="game-btn min-h-[44px] px-4 py-2 rounded-lg bg-[#F2E8CF] hover:bg-[#E5D6B3] text-[#3D2B1F] font-bold text-sm flex items-center gap-1.5 select-none cursor-pointer whitespace-nowrap"
           >
             <ArrowUp className="w-4 h-4" /> Steer Up
           </button>
@@ -1102,20 +1399,20 @@ export function RacingCanvas({
             onPointerLeave={() => {
               inputRef.current.down = false;
             }}
-            className="min-h-[44px] px-4 py-2 rounded-lg border border-stone-200 bg-stone-50 active:bg-stone-200 text-stone-800 font-semibold text-sm flex items-center gap-1.5 select-none cursor-pointer whitespace-nowrap"
+            className="game-btn min-h-[44px] px-4 py-2 rounded-lg bg-[#F2E8CF] hover:bg-[#E5D6B3] text-[#3D2B1F] font-bold text-sm flex items-center gap-1.5 select-none cursor-pointer whitespace-nowrap"
           >
             <ArrowDown className="w-4 h-4" /> Steer Down
           </button>
         </div>
 
-        <div className="hidden lg:flex items-center gap-3 text-xs text-stone-500">
-          <span>W / S or Arrows to Steer</span>
+        <div className="hidden lg:flex items-center gap-2.5 text-xs font-semibold text-[#5C4332]">
+          <span>W/S Steer</span>
           <span aria-hidden="true">·</span>
-          <span>D / Right to Sprint</span>
+          <span>D Sprint</span>
           <span aria-hidden="true">·</span>
-          <span>A / Left to Brake</span>
+          <span>A Brake</span>
           <span aria-hidden="true">·</span>
-          <span>Space for Turbo</span>
+          <span>Space Turbo</span>
         </div>
 
         <div className="flex items-center gap-2">
@@ -1130,7 +1427,7 @@ export function RacingCanvas({
             onPointerLeave={() => {
               inputRef.current.left = false;
             }}
-            className="min-h-[44px] px-3.5 py-2 rounded-lg border border-stone-200 bg-stone-50 active:bg-stone-200 text-stone-700 font-semibold text-sm flex items-center gap-1 select-none cursor-pointer whitespace-nowrap"
+            className="game-btn min-h-[44px] px-3.5 py-2 rounded-lg bg-[#F2E8CF] hover:bg-[#E5D6B3] text-[#3D2B1F] font-bold text-sm flex items-center gap-1 select-none cursor-pointer whitespace-nowrap"
           >
             <ArrowLeft className="w-4 h-4" /> Brake
           </button>
@@ -1145,7 +1442,7 @@ export function RacingCanvas({
             onPointerLeave={() => {
               inputRef.current.right = false;
             }}
-            className="min-h-[44px] px-3.5 py-2 rounded-lg border border-stone-200 bg-stone-50 active:bg-stone-200 text-stone-800 font-semibold text-sm flex items-center gap-1 select-none cursor-pointer whitespace-nowrap"
+            className="game-btn min-h-[44px] px-3.5 py-2 rounded-lg bg-[#6A994E] hover:bg-[#5c8643] text-[#FAF4E4] font-bold text-sm flex items-center gap-1 select-none cursor-pointer whitespace-nowrap"
           >
             Sprint <ArrowRight className="w-4 h-4" />
           </button>
@@ -1153,10 +1450,10 @@ export function RacingCanvas({
             type="button"
             onClick={triggerManualBoost}
             disabled={!turboReady}
-            className={`min-h-[44px] px-5 py-2 rounded-lg font-bold text-sm flex items-center gap-1.5 select-none transition-colors whitespace-nowrap ${
+            className={`min-h-[44px] px-5 py-2 rounded-lg font-extrabold text-sm flex items-center gap-1.5 select-none whitespace-nowrap ${
               turboReady
-                ? 'bg-orange-600 text-white hover:bg-orange-500 active:bg-orange-700 cursor-pointer shadow-xs'
-                : 'bg-stone-100 text-stone-400 border border-stone-200 cursor-not-allowed'
+                ? 'game-btn bg-[#D1495B] text-[#FAF4E4] hover:bg-[#A93444] cursor-pointer'
+                : 'bg-[#E5D6B3] text-[#3D2B1F]/40 border-2 border-[#3D2B1F]/30 cursor-not-allowed'
             }`}
           >
             <Flame className="w-4 h-4" /> Turbo Boost
@@ -1178,8 +1475,8 @@ function drawTrafficCountdown(
   const cy = height * 0.25;
 
   // Traffic light housing
-  ctx.fillStyle = '#0F172A';
-  ctx.strokeStyle = '#334155';
+  ctx.fillStyle = '#3D2B1F';
+  ctx.strokeStyle = '#F2E8CF';
   ctx.lineWidth = 3;
   ctx.beginPath();
   ctx.roundRect(cx - 72, cy - 28, 144, 56, 14);
@@ -1187,15 +1484,15 @@ function drawTrafficCountdown(
   ctx.stroke();
 
   const lights = [
-    { x: cx - 42, active: stepNum <= 3 && stepNum > 0, color: '#EF4444' },
-    { x: cx, active: stepNum <= 2 && stepNum > 0, color: '#FACC15' },
-    { x: cx + 42, active: stepNum === 0, color: '#22C55E' },
+    { x: cx - 42, active: stepNum <= 3 && stepNum > 0, color: '#D1495B' },
+    { x: cx, active: stepNum <= 2 && stepNum > 0, color: '#EDAE49' },
+    { x: cx + 42, active: stepNum === 0, color: '#6A994E' },
   ];
 
   for (const l of lights) {
     ctx.beginPath();
     ctx.arc(l.x, cy, 14, 0, Math.PI * 2);
-    ctx.fillStyle = l.active ? l.color : '#334155';
+    ctx.fillStyle = l.active ? l.color : '#5C4332';
     ctx.fill();
   }
 
@@ -1204,9 +1501,9 @@ function drawTrafficCountdown(
   ctx.font = '800 46px "Bricolage Grotesque", sans-serif';
   ctx.textAlign = 'center';
   ctx.lineWidth = 6;
-  ctx.strokeStyle = '#0F172A';
+  ctx.strokeStyle = '#3D2B1F';
   ctx.strokeText(label, cx, cy + 72);
-  ctx.fillStyle = stepNum === 0 ? '#4ADE80' : '#FFFFFF';
+  ctx.fillStyle = stepNum === 0 ? '#6A994E' : '#F2E8CF';
   ctx.fillText(label, cx, cy + 72);
 
   ctx.restore();

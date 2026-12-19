@@ -17,30 +17,43 @@ function drawWheel(ctx: CanvasRenderingContext2D, wx: number, wy: number, radius
   ctx.translate(wx, wy);
   ctx.rotate(angle);
 
-  // Tire
+  // Tire with warm espresso rubber shading
   ctx.beginPath();
   ctx.arc(0, 0, radius, 0, Math.PI * 2);
-  ctx.fillStyle = '#1E293B';
+  ctx.fillStyle = '#261B14';
   ctx.fill();
   ctx.lineWidth = 2;
-  ctx.strokeStyle = '#0F172A';
+  ctx.strokeStyle = '#3D2B1F';
   ctx.stroke();
 
-  // Rim
+  // Tread glint
   ctx.beginPath();
-  ctx.arc(0, 0, radius * 0.55, 0, Math.PI * 2);
-  ctx.fillStyle = '#E2E8F0';
+  ctx.arc(0, 0, radius - 1.5, -0.7, 0.7);
+  ctx.strokeStyle = 'rgba(242, 232, 207, 0.25)';
+  ctx.lineWidth = 1.4;
+  ctx.stroke();
+
+  // Brushed cream/brass hubcap rim
+  ctx.beginPath();
+  ctx.arc(0, 0, radius * 0.54, 0, Math.PI * 2);
+  ctx.fillStyle = '#F2E8CF';
   ctx.fill();
 
   // Spokes
-  ctx.strokeStyle = '#64748B';
+  ctx.strokeStyle = '#5C4332';
   ctx.lineWidth = 1.6;
   ctx.beginPath();
-  ctx.moveTo(-radius * 0.45, 0);
-  ctx.lineTo(radius * 0.45, 0);
-  ctx.moveTo(0, -radius * 0.45);
-  ctx.lineTo(0, radius * 0.45);
+  ctx.moveTo(-radius * 0.44, 0);
+  ctx.lineTo(radius * 0.44, 0);
+  ctx.moveTo(0, -radius * 0.44);
+  ctx.lineTo(0, radius * 0.44);
   ctx.stroke();
+
+  // Center lug nut
+  ctx.beginPath();
+  ctx.arc(0, 0, radius * 0.16, 0, Math.PI * 2);
+  ctx.fillStyle = '#EDAE49';
+  ctx.fill();
 
   ctx.restore();
 }
@@ -54,20 +67,20 @@ function drawBoostFlame(ctx: CanvasRenderingContext2D, fx: number, fy: number, t
 
   // Outer flame
   ctx.beginPath();
-  ctx.moveTo(0, -8);
-  ctx.quadraticCurveTo(-len * 0.6, -11, -len, 0);
-  ctx.quadraticCurveTo(-len * 0.6, 11, 0, 8);
+  ctx.moveTo(0, -9);
+  ctx.quadraticCurveTo(-len * 0.58, -12, -len, 0);
+  ctx.quadraticCurveTo(-len * 0.58, 12, 0, 9);
   ctx.closePath();
-  ctx.fillStyle = '#F97316';
+  ctx.fillStyle = '#D1495B';
   ctx.fill();
 
-  // Inner hot core
+  // Inner saffron core
   ctx.beginPath();
-  ctx.moveTo(0, -4);
-  ctx.quadraticCurveTo(-len * 0.4, -5, -len * 0.65, 0);
-  ctx.quadraticCurveTo(-len * 0.4, 5, 0, 4);
+  ctx.moveTo(0, -4.5);
+  ctx.quadraticCurveTo(-len * 0.4, -6, -len * 0.68, 0);
+  ctx.quadraticCurveTo(-len * 0.4, 6, 0, 4.5);
   ctx.closePath();
-  ctx.fillStyle = '#FDE047';
+  ctx.fillStyle = '#EDAE49';
   ctx.fill();
 
   ctx.restore();
@@ -129,18 +142,22 @@ export function drawFoodRacer(
   ctx.translate(x, y);
   ctx.scale(scale, scale);
 
-  // Ground shadow
+  // Soft ambient contact shadow grounded on tabletop
   ctx.beginPath();
-  ctx.ellipse(0, 22, 34, 8, 0, 0, Math.PI * 2);
-  ctx.fillStyle = 'rgba(15, 23, 42, 0.22)';
+  ctx.ellipse(0, 23, 36, 9, 0, 0, Math.PI * 2);
+  ctx.fillStyle = 'rgba(38, 27, 20, 0.28)';
+  ctx.fill();
+  ctx.beginPath();
+  ctx.ellipse(0, 22, 27, 5, 0, 0, Math.PI * 2);
+  ctx.fillStyle = 'rgba(38, 27, 20, 0.22)';
   ctx.fill();
 
   // Player indicator ring on road
   if (isPlayer) {
     ctx.beginPath();
-    ctx.ellipse(0, 22, 38, 10, 0, 0, Math.PI * 2);
-    ctx.strokeStyle = '#FACC15';
-    ctx.lineWidth = 2.5;
+    ctx.ellipse(0, 22, 39, 10.5, 0, 0, Math.PI * 2);
+    ctx.strokeStyle = '#EDAE49';
+    ctx.lineWidth = 2.8;
     ctx.stroke();
   }
 
@@ -456,53 +473,58 @@ export function drawTrackEntity(
 
   if (type === 'coin') {
     const bob = Math.sin(timeSec * 6 + x * 0.02) * 3;
-    const widthScale = Math.max(0.25, Math.abs(Math.cos(timeSec * 4 + x * 0.01)));
+    const widthScale = Math.max(0.28, Math.abs(Math.cos(timeSec * 4 + x * 0.01)));
     ctx.translate(0, bob);
 
     // Shadow
     ctx.beginPath();
-    ctx.ellipse(0, 18 - bob, 10, 3.5, 0, 0, Math.PI * 2);
-    ctx.fillStyle = 'rgba(15,23,42,0.18)';
+    ctx.ellipse(0, 18 - bob, 11, 3.8, 0, 0, Math.PI * 2);
+    ctx.fillStyle = 'rgba(38, 27, 20, 0.24)';
     ctx.fill();
 
     ctx.scale(widthScale, 1);
+    const coinGrad = ctx.createLinearGradient(-10, -10, 10, 10);
+    coinGrad.addColorStop(0, '#F6CE79');
+    coinGrad.addColorStop(0.55, '#EDAE49');
+    coinGrad.addColorStop(1, '#C88926');
+
     ctx.beginPath();
     ctx.arc(0, 0, 12, 0, Math.PI * 2);
-    ctx.fillStyle = '#FACC15';
+    ctx.fillStyle = coinGrad;
     ctx.fill();
-    ctx.lineWidth = 2.5;
-    ctx.strokeStyle = '#B45309';
+    ctx.lineWidth = 2.4;
+    ctx.strokeStyle = '#3D2B1F';
     ctx.stroke();
 
     ctx.beginPath();
-    ctx.arc(0, 0, 7, 0, Math.PI * 2);
-    ctx.strokeStyle = '#FEF08A';
-    ctx.lineWidth = 2;
+    ctx.arc(0, 0, 7.5, 0, Math.PI * 2);
+    ctx.strokeStyle = '#FAF4E4';
+    ctx.lineWidth = 1.6;
     ctx.stroke();
 
-    ctx.fillStyle = '#B45309';
-    ctx.font = 'bold 11px sans-serif';
+    ctx.fillStyle = '#3D2B1F';
+    ctx.font = '800 11px "Bricolage Grotesque", sans-serif';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillText('$', 0, 0.5);
+    ctx.fillText('¢', 0, 0.5);
   } else if (type === 'boost_pad') {
     const pulse = 0.85 + Math.sin(timeSec * 8) * 0.15;
-    // Glowing road chevron pad
-    ctx.fillStyle = `rgba(249, 115, 22, ${0.22 * pulse})`;
+    // Soft warm glow underneath pad
+    ctx.fillStyle = `rgba(209, 73, 91, ${0.22 * pulse})`;
     ctx.beginPath();
-    ctx.roundRect(-26, -15, 52, 30, 8);
+    ctx.roundRect(-27, -15, 54, 30, 8);
     ctx.fill();
 
-    ctx.fillStyle = '#EA580C';
-    ctx.strokeStyle = '#FED7AA';
-    ctx.lineWidth = 2;
+    ctx.fillStyle = '#D1495B';
+    ctx.strokeStyle = '#3D2B1F';
+    ctx.lineWidth = 2.2;
     ctx.beginPath();
-    ctx.roundRect(-22, -12, 44, 24, 6);
+    ctx.roundRect(-23, -12, 46, 24, 6);
     ctx.fill();
     ctx.stroke();
 
-    // Triple chevrons >>>
-    ctx.strokeStyle = '#FEF08A';
+    // Triple saffron chevrons >>>
+    ctx.strokeStyle = '#EDAE49';
     ctx.lineWidth = 3;
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
@@ -517,17 +539,27 @@ export function drawTrackEntity(
     const bob = Math.sin(timeSec * 5) * 3;
     ctx.translate(0, bob);
 
-    // Soda / Turbo can
-    ctx.fillStyle = '#06B6D4';
-    ctx.strokeStyle = '#0E7490';
-    ctx.lineWidth = 2;
+    // Shadow
+    ctx.beginPath();
+    ctx.ellipse(0, 18 - bob, 11, 3.8, 0, 0, Math.PI * 2);
+    ctx.fillStyle = 'rgba(38, 27, 20, 0.24)';
+    ctx.fill();
+
+    // Craft Basil-Ginger Fizz Turbo Can
+    ctx.fillStyle = '#386641';
+    ctx.strokeStyle = '#3D2B1F';
+    ctx.lineWidth = 2.2;
     ctx.beginPath();
     ctx.roundRect(-10, -14, 20, 28, 4);
     ctx.fill();
     ctx.stroke();
 
-    // Lightning stripe
-    ctx.fillStyle = '#FEF08A';
+    // Label band
+    ctx.fillStyle = '#6A994E';
+    ctx.fillRect(-9, -6, 18, 13);
+
+    // Saffron lightning bolt
+    ctx.fillStyle = '#EDAE49';
     ctx.beginPath();
     ctx.moveTo(2, -9);
     ctx.lineTo(-5, 1);
@@ -538,46 +570,62 @@ export function drawTrackEntity(
     ctx.closePath();
     ctx.fill();
 
-    // Silver rim
-    ctx.fillStyle = '#E2E8F0';
-    ctx.fillRect(-8, -14, 16, 4);
+    // Parchment metal rim
+    ctx.fillStyle = '#F2E8CF';
+    ctx.fillRect(-8, -13, 16, 3.5);
   } else if (type === 'ketchup_spill') {
-    // Splat puddle on track
-    ctx.fillStyle = '#DC2626';
-    ctx.strokeStyle = '#7F1D1D';
-    ctx.lineWidth = 2;
+    // Rich glossy tomato ketchup puddle
+    ctx.fillStyle = '#A93444';
     ctx.beginPath();
-    ctx.ellipse(0, 2, 24, 12, 0.1, 0, Math.PI * 2);
+    ctx.ellipse(0, 3, 25, 13, 0.1, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.fillStyle = '#D1495B';
+    ctx.strokeStyle = '#3D2B1F';
+    ctx.lineWidth = 1.8;
+    ctx.beginPath();
+    ctx.ellipse(0, 1, 23, 11, 0.1, 0, Math.PI * 2);
     ctx.fill();
     ctx.stroke();
 
     ctx.beginPath();
-    ctx.arc(-18, -5, 6, 0, Math.PI * 2);
-    ctx.arc(17, 7, 5, 0, Math.PI * 2);
+    ctx.arc(-18, -5, 5.5, 0, Math.PI * 2);
+    ctx.arc(18, 7, 4.5, 0, Math.PI * 2);
     ctx.fill();
 
-    // Glossy highlight
-    ctx.fillStyle = 'rgba(255,255,255,0.4)';
+    // Glossy specular sheen
+    ctx.fillStyle = 'rgba(250, 244, 228, 0.45)';
     ctx.beginPath();
-    ctx.ellipse(-6, -2, 7, 3, -0.2, 0, Math.PI * 2);
+    ctx.ellipse(-7, -3, 7.5, 2.8, -0.25, 0, Math.PI * 2);
     ctx.fill();
   } else if (type === 'ice_cube') {
-    // Melting ice cube obstacle
-    ctx.fillStyle = 'rgba(186, 230, 253, 0.65)';
+    // Melt puddle
+    ctx.fillStyle = 'rgba(220, 235, 232, 0.45)';
     ctx.beginPath();
-    ctx.ellipse(0, 10, 20, 6, 0, 0, Math.PI * 2);
+    ctx.ellipse(0, 11, 22, 6.5, 0, 0, Math.PI * 2);
     ctx.fill();
 
-    ctx.fillStyle = '#BAE6FD';
-    ctx.strokeStyle = '#0284C7';
+    // Ground shadow
+    ctx.fillStyle = 'rgba(38, 27, 20, 0.18)';
+    ctx.beginPath();
+    ctx.roundRect(-12, -8, 28, 22, 5);
+    ctx.fill();
+
+    // Frosted cube
+    const iceGrad = ctx.createLinearGradient(-14, -12, 14, 12);
+    iceGrad.addColorStop(0, '#F5FAF9');
+    iceGrad.addColorStop(0.55, '#CFE5E0');
+    iceGrad.addColorStop(1, '#9FC5BC');
+    ctx.fillStyle = iceGrad;
+    ctx.strokeStyle = '#386641';
     ctx.lineWidth = 2;
     ctx.beginPath();
     ctx.roundRect(-14, -12, 28, 24, 5);
     ctx.fill();
     ctx.stroke();
 
-    ctx.strokeStyle = '#FFFFFF';
-    ctx.lineWidth = 2.5;
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.85)';
+    ctx.lineWidth = 2.4;
     ctx.beginPath();
     ctx.moveTo(-8, -6);
     ctx.lineTo(4, -6);
@@ -585,12 +633,18 @@ export function drawTrackEntity(
     ctx.lineTo(-8, 4);
     ctx.stroke();
   } else if (type === 'rolling_fork') {
-    // Spinning silver fork / hazard cone
+    // Soft shadow beneath spinning fork
+    ctx.fillStyle = 'rgba(38, 27, 20, 0.2)';
+    ctx.beginPath();
+    ctx.ellipse(0, 11, 18, 5, 0, 0, Math.PI * 2);
+    ctx.fill();
+
     const rot = timeSec * 5;
     ctx.rotate(rot);
 
-    ctx.fillStyle = '#CBD5E1';
-    ctx.strokeStyle = '#334155';
+    // Vintage brushed stainless fork
+    ctx.fillStyle = '#E6E0D4';
+    ctx.strokeStyle = '#3D2B1F';
     ctx.lineWidth = 2;
     // Handle
     ctx.beginPath();
@@ -604,8 +658,8 @@ export function drawTrackEntity(
     ctx.fill();
     ctx.stroke();
 
-    ctx.strokeStyle = '#334155';
-    ctx.lineWidth = 1.8;
+    ctx.strokeStyle = '#3D2B1F';
+    ctx.lineWidth = 1.6;
     ctx.beginPath();
     ctx.moveTo(6, -4);
     ctx.lineTo(16, -4);

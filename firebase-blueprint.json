@@ -1,0 +1,288 @@
+{
+  "entities": {
+    "Room": {
+      "title": "Room",
+      "description": "Private 4-player online racing room metadata, synchronized race clock, and standings.",
+      "type": "object",
+      "properties": {
+        "code": {
+          "type": "string",
+          "minLength": 6,
+          "maxLength": 6,
+          "pattern": "^[A-Z0-9]{6}$",
+          "description": "Unique 6-character room invite code matching the document ID."
+        },
+        "trackId": {
+          "type": "string",
+          "enum": ["diner", "picnic", "midnight"],
+          "description": "Selected race track."
+        },
+        "maxPlayers": {
+          "type": "number",
+          "description": "Maximum allowed human players (4 lanes)."
+        },
+        "fillWithAi": {
+          "type": "boolean",
+          "description": "Whether empty lanes are filled with AI bots on race start."
+        },
+        "phase": {
+          "type": "string",
+          "enum": ["lobby", "countdown", "racing", "results"],
+          "description": "Current room lifecycle state."
+        },
+        "hostId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the current room host."
+        },
+        "hostLastSeenAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the host's last activity heartbeat."
+        },
+        "memberIds": {
+          "type": "array",
+          "description": "Strictly bounded array (<= 4) of active player UIDs in the room."
+        },
+        "raceId": {
+          "type": "number",
+          "description": "Incrementing race round counter."
+        },
+        "raceSeed": {
+          "type": "number",
+          "description": "Deterministic track entity seed shared by all players for the round."
+        },
+        "raceStartAtMs": {
+          "type": "number",
+          "description": "Synchronized epoch ms timestamp when the race countdown ends."
+        },
+        "aiRacers": {
+          "type": "array",
+          "description": "Strictly bounded array (<= 3) of AI bot slots for the active race."
+        },
+        "standings": {
+          "type": "array",
+          "description": "Strictly bounded array (<= 4) of finalized standings for the completed race."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Immutable server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the most recent room state update."
+        }
+      },
+      "required": [
+        "code",
+        "trackId",
+        "maxPlayers",
+        "fillWithAi",
+        "phase",
+        "hostId",
+        "hostLastSeenAt",
+        "memberIds",
+        "raceId",
+        "aiRacers",
+        "standings",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "RoomPlayer": {
+      "title": "RoomPlayer",
+      "description": "Per-player state inside a room (no PII stored; live race telemetry throttled >= 1s).",
+      "type": "object",
+      "properties": {
+        "playerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID matching the document ID."
+        },
+        "roomCode": {
+          "type": "string",
+          "minLength": 6,
+          "maxLength": 6,
+          "pattern": "^[A-Z0-9]{6}$",
+          "description": "Parent room code."
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 18,
+          "description": "Sanitized racer nickname."
+        },
+        "racerId": {
+          "type": "string",
+          "enum": ["burger", "pizza", "sausage", "taco", "donut", "sushi"],
+          "description": "Selected food racer character."
+        },
+        "lane": {
+          "type": "number",
+          "description": "Assigned starting lane (0..3)."
+        },
+        "ready": {
+          "type": "boolean",
+          "description": "Lobby ready toggle."
+        },
+        "engineLevel": {
+          "type": "number",
+          "description": "Engine upgrade level (0..4)."
+        },
+        "turboLevel": {
+          "type": "number",
+          "description": "Turbo upgrade level (0..4)."
+        },
+        "handlingLevel": {
+          "type": "number",
+          "description": "Handling upgrade level (0..4)."
+        },
+        "x": {
+          "type": "number",
+          "description": "World horizontal track position in pixels."
+        },
+        "y": {
+          "type": "number",
+          "description": "Vertical lane position in pixels."
+        },
+        "vy": {
+          "type": "number",
+          "description": "Vertical velocity in px/s."
+        },
+        "speed": {
+          "type": "number",
+          "description": "Forward speed in px/s."
+        },
+        "boost": {
+          "type": "boolean",
+          "description": "Whether turbo boost is currently active."
+        },
+        "wobble": {
+          "type": "boolean",
+          "description": "Whether hazard wobble is currently active."
+        },
+        "coinsCollected": {
+          "type": "number",
+          "description": "Coins collected during the current race (0..500)."
+        },
+        "progress": {
+          "type": "number",
+          "description": "Normalized race progress (0..1)."
+        },
+        "finished": {
+          "type": "boolean",
+          "description": "Whether the player has crossed the finish line."
+        },
+        "finishTimeMs": {
+          "type": "number",
+          "description": "Verified finish time in ms (nullable until finished)."
+        },
+        "lastSeenAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the player's latest heartbeat or telemetry update."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Immutable server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the latest update."
+        }
+      },
+      "required": [
+        "playerId",
+        "roomCode",
+        "name",
+        "racerId",
+        "lane",
+        "ready",
+        "engineLevel",
+        "turboLevel",
+        "handlingLevel",
+        "x",
+        "y",
+        "vy",
+        "speed",
+        "boost",
+        "wobble",
+        "coinsCollected",
+        "progress",
+        "finished",
+        "lastSeenAt",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "RaceResult": {
+      "title": "RaceResult",
+      "description": "Immutable finalized standings archive for a completed multiplayer race round.",
+      "type": "object",
+      "properties": {
+        "roomCode": {
+          "type": "string",
+          "minLength": 6,
+          "maxLength": 6,
+          "pattern": "^[A-Z0-9]{6}$",
+          "description": "Parent room code."
+        },
+        "raceId": {
+          "type": "number",
+          "description": "Race round number."
+        },
+        "trackId": {
+          "type": "string",
+          "enum": ["diner", "picnic", "midnight"],
+          "description": "Track raced in this round."
+        },
+        "recordedBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Host UID that finalized the race results."
+        },
+        "standings": {
+          "type": "array",
+          "description": "Strictly bounded array (<= 4) of final racer standings."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Immutable server creation timestamp."
+        }
+      },
+      "required": [
+        "roomCode",
+        "raceId",
+        "trackId",
+        "recordedBy",
+        "standings",
+        "createdAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/rooms/{roomCode}": {
+      "schema": { "$ref": "Room" },
+      "description": "Private racing rooms indexed by 6-character room invite code."
+    },
+    "/rooms/{roomCode}/players/{playerId}": {
+      "schema": { "$ref": "RoomPlayer" },
+      "description": "Player state and throttled live race telemetry for members of a room."
+    },
+    "/rooms/{roomCode}/results/{resultId}": {
+      "schema": { "$ref": "RaceResult" },
+      "description": "Immutable race standings archive for completed rounds inside a room."
+    }
+  }
+}
